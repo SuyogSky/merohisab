@@ -139,7 +139,49 @@ export function renderDashboard(container, state) {
     </div>
   ` : "";
 
+  const minimalBudgetBarHtml = budgetData.overallBudget
+    ? (() => {
+        const ob = budgetData.overallBudget;
+        const pctRaw = Math.max(0, Number(ob.usagePercentage) || 0);
+        const pctDisplay = `${Math.round(pctRaw)}%`;
+        const fillWidth = Math.min(100, pctRaw);
+        return `
+    <!-- Compact Top Monthly Budget Card -->
+    <div
+      id="minimal-monthly-budget-bar"
+      class="minimal-budget-card"
+      role="region"
+      aria-label="Monthly Budget"
+    >
+      <div class="minimal-budget-card-row">
+        <div class="minimal-budget-card-heading">
+          <span class="minimal-budget-card-icon ${ob.status}" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"></path>
+              <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"></path>
+            </svg>
+          </span>
+          <span class="minimal-budget-card-title">Monthly Budget</span>
+        </div>
+        <span class="minimal-budget-card-pct ${ob.status}">${pctDisplay}</span>
+      </div>
+      <div
+        class="progress-bar-track minimal-budget-card-track"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="${Math.round(pctRaw)}"
+        aria-label="Monthly Budget Usage"
+      >
+        <div class="progress-bar-fill ${ob.status}" style="width: ${fillWidth}%;"></div>
+      </div>
+    </div>
+  `;
+      })()
+    : "";
+
   container.innerHTML = `
+    ${minimalBudgetBarHtml}
     ${cleanLedgerWelcomeHtml}
     ${demoBannerHtml}
     ${reminderBannerHtml}
