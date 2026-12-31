@@ -76,24 +76,41 @@ export function generateFinancialInsights(state, period = "2026-10") {
     });
   }
 
-  // Rule 5: Budget Status Alert (Exceeded or Warning)
-  const exceededBudget = budgetData.budgets.find(b => b.status === "exceeded");
-  if (exceededBudget) {
+  // Rule 5: Budget Status Alert (Overall Monthly Budget first, then category budgets)
+  const overallBudget = budgetData.overallBudget;
+  if (overallBudget && overallBudget.status === "exceeded") {
     insights.push({
       type: "warning",
       icon: "🚨",
-      title: "Budget Exceeded",
-      message: `You have exceeded your ${exceededBudget.categoryLabel} budget by ${formatCurrency(Math.abs(exceededBudget.remaining))}.`
+      title: overallBudget.warningLabel === "Limit reached" ? "Monthly Budget Reached" : "Monthly Budget Exceeded",
+      message: overallBudget.statusMessage
+    });
+  } else if (overallBudget && overallBudget.status === "warning") {
+    insights.push({
+      type: "warning",
+      icon: "⚡",
+      title: `Monthly Budget ${overallBudget.warningLabel}`,
+      message: overallBudget.statusMessage
     });
   } else {
-    const warningBudget = budgetData.budgets.find(b => b.status === "warning");
-    if (warningBudget) {
+    const exceededBudget = budgetData.budgets.find(b => b.status === "exceeded");
+    if (exceededBudget) {
       insights.push({
         type: "warning",
-        icon: "⚡",
-        title: "Approaching Budget Limit",
-        message: `You have used ${formatPercentage(warningBudget.usagePercentage)} of your ${warningBudget.categoryLabel} budget.`
+        icon: "🚨",
+        title: "Budget Exceeded",
+        message: `You have exceeded your ${exceededBudget.categoryLabel} budget by ${formatCurrency(Math.abs(exceededBudget.remaining))}.`
       });
+    } else {
+      const warningBudget = budgetData.budgets.find(b => b.status === "warning");
+      if (warningBudget) {
+        insights.push({
+          type: "warning",
+          icon: "⚡",
+          title: "Approaching Budget Limit",
+          message: `You have used ${formatPercentage(warningBudget.usagePercentage)} of your ${warningBudget.categoryLabel} budget.`
+        });
+      }
     }
   }
 

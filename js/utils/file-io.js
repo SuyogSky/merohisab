@@ -177,6 +177,7 @@ export function generateBackupJsonString(state) {
     accounts: state.accounts,
     transactions: state.transactions,
     budgets: state.budgets,
+    recurringBudgets: Array.isArray(state.recurringBudgets) ? state.recurringBudgets : [],
     goals: state.goals,
     recurringRules: state.recurringRules,
     bills: state.bills

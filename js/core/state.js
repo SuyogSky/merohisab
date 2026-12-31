@@ -25,7 +25,7 @@ import {
   computeStateFingerprint
 } from "./migrate-to-idb.js";
 import { getStoredState } from "../utils/indexed-db.js";
-import { STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_PROFILE_NAME } from "./constants.js";
+import { STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_PROFILE_NAME, OVERALL_BUDGET_CATEGORY } from "./constants.js";
 import { getDemoData } from "./demo-data.js";
 import { adToBs, getTodayLocalDateString, isValidAdDate } from "../utils/nepali-calendar.js";
 import { Validator } from "./validator.js";
@@ -84,6 +84,7 @@ export function init() {
       ],
       transactions: [],
       budgets: [],
+      recurringBudgets: [],
       goals: [],
       recurringRules: [],
       bills: []
@@ -117,6 +118,7 @@ export function init() {
       ],
       transactions: [],
       budgets: [],
+      recurringBudgets: [],
       goals: [],
       recurringRules: [],
       bills: []
@@ -213,6 +215,7 @@ export async function hydrateFromIndexedDB() {
       ],
       transactions: [],
       budgets: [],
+      recurringBudgets: [],
       goals: [],
       recurringRules: [],
       bills: []
@@ -431,6 +434,7 @@ export function getState() {
       ],
       transactions: [],
       budgets: [],
+      recurringBudgets: [],
       goals: [],
       recurringRules: [],
       bills: []
@@ -1830,34 +1834,55 @@ export async function payBill(idOrPayload) {
 }
 
 // ============================================================================
-// BUDGETS & GOALS
+// BUDGETS, RECURRING BUDGETS & GOALS
 // ============================================================================
+export function shiftMonthPeriod(period, deltaMonths) {
+  if (!period || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return null;
+  const [y, m] = period.split("-").map(Number);
+  const total = y * 12 + (m - 1) + deltaMonths;
+  if (total < 0) return null;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return `${ny}-${String(nm).padStart(2, "0")}`;
+}
+
 export async function setBudget(budgetData) {
   return await commitMutation((candidate) => {
-    const validation = Validator.validateBudget(budgetData, candidate.budgets);
+    const normalized = {
+      ...budgetData,
+      category: budgetData?.scope === "overall" ? OVERALL_BUDGET_CATEGORY : budgetData?.category
+    };
+    const validation = Validator.validateBudget(normalized, candidate.budgets);
     if (!validation.isValid) {
       return { success: false, errors: validation.errors, error: validation.errors.join("; ") };
     }
-    const parsedAmount = fromPaisaBigInt(toPaisaBigInt(budgetData.amount));
+    const parsedAmount = fromPaisaBigInt(toPaisaBigInt(normalized.amount));
+    const isOverall = normalized.category === OVERALL_BUDGET_CATEGORY || normalized.scope === "overall";
     if (!Array.isArray(candidate.budgets)) candidate.budgets = [];
     const existingIdx = candidate.budgets.findIndex(
-      b => b.id === budgetData.id || (b.period === budgetData.period && b.category === budgetData.category)
+      b => b.id === normalized.id || (b.period === normalized.period && b.category === normalized.category)
     );
+    const nowIso = new Date().toISOString();
     if (existingIdx !== -1) {
       candidate.budgets[existingIdx] = {
         ...candidate.budgets[existingIdx],
         amount: parsedAmount,
-        updatedAt: new Date().toISOString()
+        ...(isOverall ? { scope: "overall" } : normalized.scope ? { scope: normalized.scope } : {}),
+        ...(normalized.isOverride !== undefined ? { isOverride: Boolean(normalized.isOverride) } : {}),
+        updatedAt: nowIso
       };
     } else {
-      candidate.budgets.push({
-        id: budgetData.id || generateId("bg"),
-        period: budgetData.period,
-        category: budgetData.category,
+      const record = {
+        id: normalized.id || generateId("bg"),
+        period: normalized.period,
+        category: normalized.category,
         amount: parsedAmount,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      });
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      if (isOverall) record.scope = "overall";
+      if (normalized.isOverride !== undefined) record.isOverride = Boolean(normalized.isOverride);
+      candidate.budgets.push(record);
     }
     return { success: true };
   });
@@ -1866,6 +1891,187 @@ export async function setBudget(budgetData) {
 export async function deleteBudget(budgetId) {
   return await commitMutation((candidate) => {
     candidate.budgets = (candidate.budgets || []).filter(b => b.id !== budgetId);
+    return { success: true };
+  });
+}
+
+export async function setRecurringBudget(ruleData) {
+  return await commitMutation((candidate) => {
+    if (!Array.isArray(candidate.recurringBudgets)) candidate.recurringBudgets = [];
+    const scope = ruleData?.scope === "overall" || ruleData?.category === OVERALL_BUDGET_CATEGORY ? "overall" : "category";
+    const category = scope === "overall" ? OVERALL_BUDGET_CATEGORY : ruleData?.category;
+    const nowIso = new Date().toISOString();
+    const rule = {
+      id: ruleData?.id || generateId("rb"),
+      scope,
+      category,
+      amount: ruleData?.amount,
+      frequency: "monthly",
+      startPeriod: ruleData?.startPeriod,
+      endPeriod: ruleData?.endPeriod || null,
+      paused: Boolean(ruleData?.paused),
+      pausedFromPeriod: ruleData?.paused ? (ruleData?.pausedFromPeriod || ruleData?.startPeriod) : null,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const validation = Validator.validateRecurringBudget(rule, candidate.recurringBudgets);
+    if (!validation.isValid) {
+      return { success: false, errors: validation.errors, error: validation.errors.join("; ") };
+    }
+    rule.amount = fromPaisaBigInt(toPaisaBigInt(rule.amount));
+    candidate.recurringBudgets.push(rule);
+    return { success: true, recurringBudget: rule };
+  });
+}
+
+export async function updateRecurringBudget(payload) {
+  return await commitMutation((candidate) => {
+    const { id, amount, effectivePeriod, endPeriod } = payload || {};
+    if (!Array.isArray(candidate.recurringBudgets)) candidate.recurringBudgets = [];
+    const idx = candidate.recurringBudgets.findIndex(r => r.id === id);
+    if (idx === -1) {
+      return { success: false, errors: ["Recurring budget rule not found."], error: "Recurring budget rule not found." };
+    }
+    if (!isValidMoneyAmount(amount)) {
+      return { success: false, errors: ["Recurring budget amount must be a positive number with at most 2 decimal places."], error: "Recurring budget amount must be a positive number with at most 2 decimal places." };
+    }
+    const orig = candidate.recurringBudgets[idx];
+    const parsedAmount = fromPaisaBigInt(toPaisaBigInt(amount));
+    const effPeriod = effectivePeriod || orig.startPeriod;
+    const nowIso = new Date().toISOString();
+
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(effPeriod)) {
+      return { success: false, errors: ["Effective period must be formatted as YYYY-MM."], error: "Effective period must be formatted as YYYY-MM." };
+    }
+
+    // If effectivePeriod <= rule.startPeriod, update amount in place (no prior months under this rule)
+    if (effPeriod <= orig.startPeriod) {
+      const updated = {
+        ...orig,
+        amount: parsedAmount,
+        endPeriod: endPeriod !== undefined ? (endPeriod || null) : orig.endPeriod,
+        updatedAt: nowIso
+      };
+      const others = candidate.recurringBudgets.filter(r => r.id !== orig.id);
+      const val = Validator.validateRecurringBudget(updated, others);
+      if (!val.isValid) {
+        return { success: false, errors: val.errors, error: val.errors.join("; ") };
+      }
+      candidate.recurringBudgets[idx] = updated;
+      return { success: true, recurringBudget: updated };
+    }
+
+    // If effectivePeriod > rule.startPeriod, split the rule to preserve previous months' limits!
+    const prevEndPeriod = shiftMonthPeriod(effPeriod, -1);
+    const oldUpdated = {
+      ...orig,
+      endPeriod: orig.endPeriod && orig.endPeriod < prevEndPeriod ? orig.endPeriod : prevEndPeriod,
+      updatedAt: nowIso
+    };
+    const newRule = {
+      id: generateId("rb"),
+      scope: orig.scope,
+      category: orig.category,
+      amount: parsedAmount,
+      frequency: "monthly",
+      startPeriod: effPeriod,
+      endPeriod: endPeriod !== undefined ? (endPeriod || null) : orig.endPeriod,
+      paused: false,
+      pausedFromPeriod: null,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const others = candidate.recurringBudgets.filter(r => r.id !== orig.id);
+    const valOld = Validator.validateRecurringBudget(oldUpdated, others);
+    if (!valOld.isValid) {
+      return { success: false, errors: valOld.errors, error: valOld.errors.join("; ") };
+    }
+    const valNew = Validator.validateRecurringBudget(newRule, [...others, oldUpdated]);
+    if (!valNew.isValid) {
+      return { success: false, errors: valNew.errors, error: valNew.errors.join("; ") };
+    }
+    candidate.recurringBudgets[idx] = oldUpdated;
+    candidate.recurringBudgets.push(newRule);
+    return { success: true, recurringBudget: newRule, previousRule: oldUpdated };
+  });
+}
+
+export async function togglePauseRecurringBudget(idOrPayload) {
+  return await commitMutation((candidate) => {
+    const id = typeof idOrPayload === "string" ? idOrPayload : idOrPayload?.id;
+    const requestedPaused = typeof idOrPayload === "object" && typeof idOrPayload?.paused === "boolean" ? idOrPayload.paused : undefined;
+    const effectivePeriod = typeof idOrPayload === "object" ? idOrPayload?.effectivePeriod : undefined;
+
+    if (!Array.isArray(candidate.recurringBudgets)) candidate.recurringBudgets = [];
+    const idx = candidate.recurringBudgets.findIndex(r => r.id === id);
+    if (idx === -1) {
+      return { success: false, errors: ["Recurring budget rule not found."], error: "Recurring budget rule not found." };
+    }
+    const orig = candidate.recurringBudgets[idx];
+    const nextPaused = requestedPaused !== undefined ? requestedPaused : !orig.paused;
+    const nowIso = new Date().toISOString();
+
+    if (nextPaused) {
+      const pauseFrom = effectivePeriod || orig.startPeriod;
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(pauseFrom)) {
+        return { success: false, errors: ["Pause effective period must be formatted as YYYY-MM."], error: "Pause effective period must be formatted as YYYY-MM." };
+      }
+      const updated = {
+        ...orig,
+        paused: true,
+        pausedFromPeriod: pauseFrom,
+        updatedAt: nowIso
+      };
+      candidate.recurringBudgets[idx] = updated;
+      return { success: true, recurringBudget: updated };
+    } else {
+      const resumeFrom = effectivePeriod || orig.pausedFromPeriod || orig.startPeriod;
+      if (orig.pausedFromPeriod && resumeFrom > orig.pausedFromPeriod && orig.startPeriod < orig.pausedFromPeriod) {
+        // Close old rule before the paused gap and start a new active rule at resumeFrom
+        const oldUpdated = {
+          ...orig,
+          endPeriod: shiftMonthPeriod(orig.pausedFromPeriod, -1),
+          paused: false,
+          pausedFromPeriod: null,
+          updatedAt: nowIso
+        };
+        const resumedRule = {
+          id: generateId("rb"),
+          scope: orig.scope,
+          category: orig.category,
+          amount: orig.amount,
+          frequency: "monthly",
+          startPeriod: resumeFrom,
+          endPeriod: orig.endPeriod || null,
+          paused: false,
+          pausedFromPeriod: null,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        const others = candidate.recurringBudgets.filter(r => r.id !== orig.id);
+        const val = Validator.validateRecurringBudget(resumedRule, [...others, oldUpdated]);
+        if (!val.isValid) {
+          return { success: false, errors: val.errors, error: val.errors.join("; ") };
+        }
+        candidate.recurringBudgets[idx] = oldUpdated;
+        candidate.recurringBudgets.push(resumedRule);
+        return { success: true, recurringBudget: resumedRule, previousRule: oldUpdated };
+      }
+      const updated = {
+        ...orig,
+        paused: false,
+        pausedFromPeriod: null,
+        updatedAt: nowIso
+      };
+      candidate.recurringBudgets[idx] = updated;
+      return { success: true, recurringBudget: updated };
+    }
+  });
+}
+
+export async function deleteRecurringBudget(ruleId) {
+  return await commitMutation((candidate) => {
+    candidate.recurringBudgets = (candidate.recurringBudgets || []).filter(r => r.id !== ruleId);
     return { success: true };
   });
 }
@@ -2031,6 +2237,7 @@ export async function clearAllData() {
     ];
     candidate.transactions = [];
     candidate.budgets = [];
+    candidate.recurringBudgets = [];
     candidate.goals = [];
     candidate.recurringRules = [];
     candidate.bills = [];
@@ -2086,6 +2293,7 @@ export async function initializePersonalLedger({ initialBalance = 0, initialBala
     ];
     candidate.transactions = [];
     candidate.budgets = [];
+    candidate.recurringBudgets = [];
     candidate.goals = [];
     candidate.recurringRules = [];
     candidate.bills = [];
@@ -2335,6 +2543,14 @@ export async function dispatch(action, payload) {
       return await setBudget(payload);
     case "DELETE_BUDGET":
       return await deleteBudget(payload);
+    case "SET_RECURRING_BUDGET":
+      return await setRecurringBudget(payload);
+    case "UPDATE_RECURRING_BUDGET":
+      return await updateRecurringBudget(payload);
+    case "TOGGLE_PAUSE_RECURRING_BUDGET":
+      return await togglePauseRecurringBudget(payload);
+    case "DELETE_RECURRING_BUDGET":
+      return await deleteRecurringBudget(payload);
     case "ADD_GOAL":
       return await addGoal(payload);
     case "UPDATE_GOAL":

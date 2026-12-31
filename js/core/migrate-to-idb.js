@@ -82,6 +82,7 @@ export function createCleanPersonalLedgerState(options = {}) {
     ],
     transactions: [],
     budgets: [],
+    recurringBudgets: [],
     goals: [],
     recurringRules: [],
     bills: []
@@ -203,6 +204,26 @@ export function migrateV2toV3(rawState) {
         amt = fromPaisaBigInt(toPaisaBigInt(amt));
       }
       return { ...b, amount: amt };
+    });
+  }
+
+  if (!Array.isArray(state.recurringBudgets)) {
+    state.recurringBudgets = [];
+  } else {
+    state.recurringBudgets = state.recurringBudgets.map(rb => {
+      let amt = rb.amount;
+      if (amt !== undefined && amt !== null && isValidMoneyAmount(amt)) {
+        amt = fromPaisaBigInt(toPaisaBigInt(amt));
+      }
+      const paused = typeof rb.paused === "boolean" ? rb.paused : false;
+      return {
+        ...rb,
+        amount: amt,
+        frequency: rb.frequency || "monthly",
+        paused,
+        pausedFromPeriod: rb.pausedFromPeriod || null,
+        endPeriod: rb.endPeriod || null
+      };
     });
   }
 
@@ -409,13 +430,36 @@ export function computeStateFingerprint(state) {
     .sort((a, b) => a.id.localeCompare(b.id));
 
   const budgets = (Array.isArray(state.budgets) ? state.budgets : [])
-    .map(b => ({
-      id: String(b.id || `${b.period}_${b.category}`),
-      period: String(b.period || ""),
-      category: String(b.category || ""),
-      amount: canonicalMoneyStr(b.amount, `budget '${b.id || ""}'.amount`, { allowZero: false }),
-      createdAt: b.createdAt ? String(b.createdAt) : null,
-      updatedAt: b.updatedAt ? String(b.updatedAt) : null
+    .map(b => {
+      const entry = {
+        id: String(b.id || `${b.period}_${b.category}`),
+        period: String(b.period || ""),
+        category: String(b.category || ""),
+        amount: canonicalMoneyStr(b.amount, `budget '${b.id || ""}'.amount`, { allowZero: false }),
+        createdAt: b.createdAt ? String(b.createdAt) : null,
+        updatedAt: b.updatedAt ? String(b.updatedAt) : null
+      };
+      if (b.scope !== undefined) entry.scope = String(b.scope);
+      if (b.isOverride !== undefined) {
+        entry.isOverride = canonicalStrictBoolean(b.isOverride, `budget '${b.id || ""}'.isOverride`, { defaultValue: false });
+      }
+      return entry;
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const recurringBudgets = (Array.isArray(state.recurringBudgets) ? state.recurringBudgets : [])
+    .map(rb => ({
+      id: String(rb.id || ""),
+      scope: String(rb.scope || ""),
+      category: String(rb.category || ""),
+      amount: canonicalMoneyStr(rb.amount, `recurringBudget '${rb.id || ""}'.amount`, { allowZero: false }),
+      frequency: String(rb.frequency || "monthly"),
+      startPeriod: String(rb.startPeriod || ""),
+      endPeriod: rb.endPeriod ? String(rb.endPeriod) : null,
+      paused: canonicalStrictBoolean(rb.paused, `recurringBudget '${rb.id || ""}'.paused`, { defaultValue: false }),
+      pausedFromPeriod: rb.pausedFromPeriod ? String(rb.pausedFromPeriod) : null,
+      createdAt: rb.createdAt ? String(rb.createdAt) : null,
+      updatedAt: rb.updatedAt ? String(rb.updatedAt) : null
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
 
@@ -552,7 +596,7 @@ export function computeStateFingerprint(state) {
     }
   }
 
-  return JSON.stringify({
+  const result = {
     isDemoData,
     accounts,
     transactions,
@@ -561,7 +605,11 @@ export function computeStateFingerprint(state) {
     recurringRules,
     bills,
     settings
-  });
+  };
+  if (recurringBudgets.length > 0) {
+    result.recurringBudgets = recurringBudgets;
+  }
+  return JSON.stringify(result);
 }
 
 /**

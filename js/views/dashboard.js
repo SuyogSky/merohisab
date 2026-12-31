@@ -410,17 +410,51 @@ export function renderDashboard(container, state) {
         </div>
         <div class="content-card-body">
           ${
+            budgetData.overallBudget
+              ? `
+                <div class="budget-item" style="padding-bottom: var(--space-3); margin-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle);">
+                  <div class="budget-info" style="margin-bottom: 4px;">
+                    <div style="display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;">
+                      <span class="budget-cat-name" style="font-weight: var(--font-weight-bold);">Monthly Spending Budget</span>
+                      <span class="badge badge-${budgetData.overallBudget.status}">${budgetData.overallBudget.warningLabel}</span>
+                    </div>
+                    <span class="budget-values" style="font-weight: var(--font-weight-semibold);">
+                      ${formatCurrency(budgetData.overallBudget.spent, false)} / ${formatCurrency(budgetData.overallBudget.amount, false)}
+                    </span>
+                  </div>
+                  <div class="progress-bar-track">
+                    <div class="progress-bar-fill ${budgetData.overallBudget.status}" style="width: ${Math.min(100, Math.round(budgetData.overallBudget.usagePercentage))}%;"></div>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; font-size: 0.75rem; margin-top: 6px; color: var(--text-secondary);">
+                    <span>${formatPercentage(budgetData.overallBudget.usagePercentage, 1)} used</span>
+                    <span style="color: ${budgetData.overallBudget.remaining >= 0 ? "var(--color-primary)" : "var(--color-expense)"}; font-weight: var(--font-weight-medium);">
+                      ${budgetData.overallBudget.remaining >= 0 ? `${formatCurrency(budgetData.overallBudget.remaining, false)} remaining` : `Over by ${formatCurrency(Math.abs(budgetData.overallBudget.remaining), false)}`}
+                    </span>
+                  </div>
+                  <div style="font-size: 0.72rem; margin-top: 4px; color: ${budgetData.overallBudget.status === "exceeded" ? "var(--color-expense)" : budgetData.overallBudget.status === "warning" ? "var(--color-warning, #f59e0b)" : "var(--text-muted)"};">
+                    ${escapeHtml(budgetData.overallBudget.statusMessage)}
+                  </div>
+                </div>
+              `
+              : `
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-bottom: var(--space-3); margin-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle); font-size: var(--font-size-xs); color: var(--text-muted);">
+                  <span>No overall monthly budget set.</span>
+                  <button id="btn-dashboard-set-overall" class="btn btn-secondary" style="padding: 2px 8px; font-size: 0.7rem;">Set Overall</button>
+                </div>
+              `
+          }
+          ${
             budgetData.budgets.length === 0
-              ? `<div style="padding: var(--space-6); text-align: center; color: var(--text-muted); font-size: var(--font-size-sm);">No budgets created for ${selectedMonth}.</div>`
+              ? (budgetData.overallBudget ? "" : `<div style="padding: var(--space-4); text-align: center; color: var(--text-muted); font-size: var(--font-size-sm);">No category budgets created for ${selectedMonth}.</div>`)
               : budgetData.budgets
-                  .slice(0, 4)
+                  .slice(0, budgetData.overallBudget ? 3 : 4)
                   .map(
                     b => `
                 <div class="budget-item">
                   <div class="budget-info">
                     <div style="display: flex; align-items: center; gap: var(--space-2);">
                       <span class="budget-cat-name">${escapeHtml(b.categoryLabel)}</span>
-                      <span class="badge badge-${b.status}">${b.statusLabel}</span>
+                      <span class="badge badge-${b.status}">${b.warningLabel}</span>
                     </div>
                     <span class="budget-values">
                       ${formatCurrency(b.spent, false)} / ${formatCurrency(b.amount, false)} (${Math.round(b.usagePercentage)}%)
@@ -518,6 +552,11 @@ export function renderDashboard(container, state) {
   const btnBudget = container.querySelector("#btn-quick-budget");
   if (btnBudget) {
     btnBudget.addEventListener("click", () => openBudgetModal({ period: selectedMonth }));
+  }
+
+  const btnDashSetOverall = container.querySelector("#btn-dashboard-set-overall");
+  if (btnDashSetOverall) {
+    btnDashSetOverall.addEventListener("click", () => openBudgetModal({ scope: "overall", category: "overall", period: selectedMonth }, selectedMonth));
   }
 
   const btnSwitchPersonal = container.querySelector("#btn-switch-personal-ledger");

@@ -8,7 +8,8 @@ import {
   TRANSACTION_TYPES,
   INCOME_CATEGORIES,
   EXPENSE_CATEGORIES,
-  PAYMENT_METHODS
+  PAYMENT_METHODS,
+  OVERALL_BUDGET_CATEGORY
 } from "./constants.js";
 import { isValidAdDate, isValidBsDate, adToBs, bsToAd } from "../utils/nepali-calendar.js";
 import { isValidMoneyAmount, isValidMoneyPrecision, MAX_MONEY_AMOUNT, toPaisaBigInt, fromPaisaBigInt, checkAggregateOverflow, MAX_SAFE_RUPEES } from "../utils/money.js";
@@ -536,7 +537,21 @@ export const Validator = {
       }
     }
     const validCategories = EXPENSE_CATEGORIES.map(c => c.id);
-    if (!budget.category || !validCategories.includes(budget.category)) {
+    const isOverall = budget.category === OVERALL_BUDGET_CATEGORY || budget.scope === "overall";
+    if (budget.scope !== undefined && budget.scope !== "overall" && budget.scope !== "category") {
+      errors.push("Budget scope must be 'overall' or 'category'.");
+    }
+    if (budget.isOverride !== undefined && typeof budget.isOverride !== "boolean") {
+      errors.push("Budget field 'isOverride' must be a strict boolean (true/false).");
+    }
+    if (isOverall) {
+      if (budget.category !== OVERALL_BUDGET_CATEGORY) {
+        errors.push(`Overall budget must use category '${OVERALL_BUDGET_CATEGORY}'.`);
+      }
+      if (budget.scope === "category") {
+        errors.push(`Category budget cannot use reserved category '${OVERALL_BUDGET_CATEGORY}'.`);
+      }
+    } else if (!budget.category || !validCategories.includes(budget.category)) {
       errors.push(`Invalid expense category for budget: '${budget.category}'.`);
     }
     if (!isValidMoneyAmount(budget.amount)) {
@@ -546,7 +561,84 @@ export const Validator = {
       b => b && b.period === budget.period && b.category === budget.category && b.id !== budget.id
     );
     if (isDuplicate) {
-      errors.push(`A budget for this category already exists in ${budget.period}.`);
+      errors.push(
+        isOverall
+          ? `An overall monthly budget already exists in ${budget.period}.`
+          : `A budget for this category already exists in ${budget.period}.`
+      );
+    }
+    return { isValid: errors.length === 0, errors };
+  },
+
+  validateRecurringBudget(rule, existingRules = []) {
+    const errors = [];
+    if (!rule || typeof rule !== "object") {
+      return { isValid: false, errors: ["Recurring budget rule must be an object."] };
+    }
+    if (rule.id !== undefined && (typeof rule.id !== "string" || rule.id.trim() === "")) {
+      errors.push("Recurring budget rule must have a valid string 'id'.");
+    }
+    if (rule.id && Array.isArray(existingRules)) {
+      if (existingRules.some(r => r && r.id === rule.id && r !== rule)) {
+        errors.push(`Recurring budget ID '${rule.id}' must be unique.`);
+      }
+    }
+    if (rule.scope !== "overall" && rule.scope !== "category") {
+      errors.push("Recurring budget scope must be 'overall' or 'category'.");
+    }
+    const validCategories = EXPENSE_CATEGORIES.map(c => c.id);
+    if (rule.scope === "overall") {
+      if (rule.category !== OVERALL_BUDGET_CATEGORY) {
+        errors.push(`Overall recurring budget must use category '${OVERALL_BUDGET_CATEGORY}'.`);
+      }
+    } else if (rule.scope === "category") {
+      if (!rule.category || !validCategories.includes(rule.category)) {
+        errors.push(`Invalid expense category for recurring budget: '${rule.category}'.`);
+      }
+    }
+    if (!isValidMoneyAmount(rule.amount)) {
+      errors.push(`Recurring budget amount must be a positive number with at most 2 decimal places and <= रु ${MAX_MONEY_AMOUNT.toLocaleString("en-IN")}.`);
+    }
+    if (rule.frequency !== "monthly") {
+      errors.push("Recurring budget frequency must be 'monthly'.");
+    }
+    const periodRegex = /^\d{4}-(0[1-9]|1[0-2])$/;
+    const isValidPeriod = (p) => {
+      if (!p || typeof p !== "string" || !periodRegex.test(p)) return false;
+      const year = parseInt(p.split("-")[0], 10);
+      return year >= 1900 && year <= 2200;
+    };
+    if (!isValidPeriod(rule.startPeriod)) {
+      errors.push("Recurring budget startPeriod must be formatted as YYYY-MM with month between 01 and 12 (year 1900-2200).");
+    }
+    if (rule.endPeriod !== undefined && rule.endPeriod !== null && rule.endPeriod !== "") {
+      if (!isValidPeriod(rule.endPeriod)) {
+        errors.push("Recurring budget endPeriod must be formatted as YYYY-MM or null.");
+      } else if (isValidPeriod(rule.startPeriod) && rule.endPeriod < rule.startPeriod) {
+        errors.push("Recurring budget endPeriod cannot be before startPeriod.");
+      }
+    }
+    if (rule.paused !== undefined && typeof rule.paused !== "boolean") {
+      errors.push("Recurring budget field 'paused' must be a strict boolean (true/false).");
+    }
+    if (rule.pausedFromPeriod !== undefined && rule.pausedFromPeriod !== null && rule.pausedFromPeriod !== "") {
+      if (!isValidPeriod(rule.pausedFromPeriod)) {
+        errors.push("Recurring budget pausedFromPeriod must be formatted as YYYY-MM or null.");
+      }
+    }
+    // Check for overlapping effective period ranges with same scope & category
+    if (Array.isArray(existingRules) && errors.length === 0) {
+      const ruleEnd = rule.endPeriod || "9999-12";
+      const overlap = existingRules.some(other => {
+        if (!other || other === rule || other.id === rule.id) return false;
+        if (other.scope !== rule.scope || other.category !== rule.category) return false;
+        const otherStart = other.startPeriod || "0000-01";
+        const otherEnd = other.endPeriod || "9999-12";
+        return rule.startPeriod <= otherEnd && otherStart <= ruleEnd;
+      });
+      if (overlap) {
+        errors.push(`An overlapping recurring budget rule already exists for '${rule.category}' covering this period.`);
+      }
     }
     return { isValid: errors.length === 0, errors };
   },
@@ -833,6 +925,33 @@ export const Validator = {
         return { isValid: false, error: `Duplicate budget for '${b.category}' in '${b.period}'.` };
       }
       seenBudgetPairs.add(pairKey);
+    }
+
+    // 3b. Validate Optional Recurring Budgets (backward compatible: omitted in older backups)
+    if (data.recurringBudgets !== undefined) {
+      if (!Array.isArray(data.recurringBudgets)) {
+        return { isValid: false, error: "Backup 'recurringBudgets' must be an array." };
+      }
+      const seenRecurringBudgetIds = new Set();
+      for (let i = 0; i < data.recurringBudgets.length; i++) {
+        const rb = data.recurringBudgets[i];
+        if (!rb || typeof rb !== "object") {
+          return { isValid: false, error: `Recurring budget at index ${i} is not an object.` };
+        }
+        if (!rb.id || typeof rb.id !== "string" || rb.id.trim() === "") {
+          return { isValid: false, error: `Recurring budget at index ${i} is missing a valid 'id' string.` };
+        }
+        if (seenRecurringBudgetIds.has(rb.id) || seenGlobalEntityIds.has(rb.id)) {
+          return { isValid: false, error: `Duplicate recurring budget ID in backup: '${rb.id}'.` };
+        }
+        seenRecurringBudgetIds.add(rb.id);
+        seenGlobalEntityIds.add(rb.id);
+
+        const rbVal = this.validateRecurringBudget(rb, data.recurringBudgets);
+        if (!rbVal.isValid) {
+          return { isValid: false, error: `Recurring budget '${rb.id}' is invalid: ${rbVal.errors.join("; ")}` };
+        }
+      }
     }
 
     // 4. Validate Goals & Global Unique Allocation IDs

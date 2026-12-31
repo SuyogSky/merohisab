@@ -56,6 +56,8 @@ export const EXPENSE_CATEGORIES = [
   { id: "other_expenses", label: "Other Expenses", nepaliLabel: "अन्य खर्च", icon: "tag", color: "#64748b" }
 ];
 
+export const OVERALL_BUDGET_CATEGORY = "overall";
+
 export const BUDGET_THRESHOLDS = {
   SAFE_MAX: 74.99,
   APPROACHING_MAX: 99.99,
